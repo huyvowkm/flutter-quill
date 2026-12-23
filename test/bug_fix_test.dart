@@ -769,7 +769,7 @@ void main() {
       final controller = await _pumpEditor(
         tester,
         documentJson,
-        onTapOutside: (_, _) => tapsOutside++,
+        onTapOutside: (event, focusNode) => tapsOutside++,
       );
       await _selectMiddleWord(tester, controller, 4);
       final gesture = await _beginDraggingHandle(tester, isStart: false);
@@ -1319,7 +1319,8 @@ Future<QuillController> _pumpEditor(
     config: QuillEditorConfig(
       padding: const EdgeInsets.all(16),
       scrollable: outerScrollController == null,
-      contextMenuBuilder: (_, _) => const SizedBox.shrink(),
+      contextMenuBuilder: (context, editableTextState) =>
+          const SizedBox.shrink(),
       embedBuilders: embedBuilders,
       quillMagnifierBuilder: quillMagnifierBuilder,
       onTapOutside: onTapOutside,
