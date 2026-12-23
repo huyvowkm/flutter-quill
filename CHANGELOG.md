@@ -12,7 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fixed selection handles that could be dragged off the editor text into nearby content, or that lost focus when dragged with a stylus. Handle touch regions now route gestures to the editor correctly, and the magnifier hides when its line is outside the visible editor.
+
+
 - Fixed selection handles moving to the wrong line or failing to move while dragging. The handle now stays on its current line until the drag crosses the line boundary, and taps below the handle no longer trigger text selection or scrolling.
+
 
 ## [11.5.0] - 2025-10-18
 
