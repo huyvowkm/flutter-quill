@@ -59,6 +59,8 @@ class QuillRawEditorState extends EditorState
   EditorTextSelectionOverlay? get selectionOverlay => _selectionOverlay;
   EditorTextSelectionOverlay? _selectionOverlay;
 
+  final List<ScrollPosition> _outerScrollPositions = [];
+
   @override
   ScrollController get scrollController => _scrollController;
   late ScrollController _scrollController;
@@ -897,6 +899,7 @@ class QuillRawEditorState extends EditorState
       _styles = _styles!.merge(widget.config.customStyles!);
     }
 
+    _updateOuterScrollPositions();
     _requestAutoFocusIfShould();
   }
 
@@ -963,6 +966,10 @@ class QuillRawEditorState extends EditorState
     closeConnectionIfNeeded();
     _keyboardVisibilitySubscription?.cancel();
     HardwareKeyboard.instance.removeHandler(_hardwareKeyboardEvent);
+    for (final position in _outerScrollPositions) {
+      position.removeListener(_handleOuterScroll);
+    }
+    _outerScrollPositions.clear();
     assert(!hasConnection);
     _selectionOverlay?.dispose();
     _selectionOverlay = null;
@@ -982,6 +989,26 @@ class QuillRawEditorState extends EditorState
 
   void _updateSelectionOverlayForScroll() {
     _selectionOverlay?.updateForScroll();
+  }
+
+  void _updateOuterScrollPositions() {
+    for (final position in _outerScrollPositions) {
+      position.removeListener(_handleOuterScroll);
+    }
+    _outerScrollPositions.clear();
+    var scrollable = Scrollable.maybeOf(context);
+    while (scrollable != null) {
+      _outerScrollPositions.add(
+        scrollable.position..addListener(_handleOuterScroll),
+      );
+      scrollable = Scrollable.maybeOf(scrollable.context);
+    }
+  }
+
+  void _handleOuterScroll() {
+    if (_selectionOverlay != null) {
+      renderEditor.markNeedsPaint();
+    }
   }
 
   void _onComposingRangeChanged() {

@@ -717,8 +717,94 @@ class RenderEditor extends RenderEditableContainerBox
   ValueListenable<bool> get selectionEndInViewport => _selectionEndInViewport;
   final ValueNotifier<bool> _selectionEndInViewport = ValueNotifier<bool>(true);
 
-  void _updateSelectionExtentsVisibility(Offset effectiveOffset) {
-    final visibleRegion = Offset.zero & size;
+  /// Returns the part of this editor that is visible inside its surrounding
+  /// scroll viewports, in the editor's local coordinates.
+  @internal
+  Rect? getVisibleViewportRect() {
+    Rect? visibleViewportRect;
+    RenderObject? viewport = RenderAbstractViewport.maybeOf(parent);
+    while (viewport is RenderBox) {
+      if (!viewport.hasSize) return null;
+      final viewportRect = MatrixUtils.transformRect(
+        viewport.getTransformTo(this),
+        _getUncoveredRect(viewport),
+      );
+      visibleViewportRect = visibleViewportRect == null
+          ? viewportRect
+          : _getRectInside(visibleViewportRect, viewportRect);
+      viewport = RenderAbstractViewport.maybeOf(viewport.parent);
+    }
+    return visibleViewportRect;
+  }
+
+  Rect _getVisibleRect() {
+    final editorRect = Offset.zero & size;
+    final viewportRect = getVisibleViewportRect();
+    return viewportRect == null
+        ? editorRect
+        : _getRectInside(editorRect, viewportRect);
+  }
+
+  Rect _getRectInside(Rect rect, Rect bounds) => Rect.fromLTRB(
+    rect.left.clamp(bounds.left, bounds.right),
+    rect.top.clamp(bounds.top, bounds.bottom),
+    rect.right.clamp(bounds.left, bounds.right),
+    rect.bottom.clamp(bounds.top, bounds.bottom),
+  );
+
+  Rect _getUncoveredRect(RenderBox viewport) {
+    final viewportRect = Offset.zero & viewport.size;
+    if (viewport is! RenderViewportBase) return viewportRect;
+    SliverConstraints? constraints;
+    var coveredExtent = 0.0;
+    for (
+      RenderObject? node = this;
+      node != null && node != viewport;
+      node = node.parent
+    ) {
+      if (node is RenderAbstractViewport) {
+        constraints = null;
+        coveredExtent = 0;
+        continue;
+      }
+      if (node is! RenderSliver) continue;
+      constraints = node.constraints;
+      if (constraints.overlap <= 0) continue;
+      final sliverRect = MatrixUtils.transformRect(
+        node.getTransformTo(viewport),
+        node.paintBounds,
+      );
+      final sliverStart = switch (applyGrowthDirectionToAxisDirection(
+        constraints.axisDirection,
+        constraints.growthDirection,
+      )) {
+        AxisDirection.down => sliverRect.top,
+        AxisDirection.up => viewportRect.bottom - sliverRect.bottom,
+        AxisDirection.right => sliverRect.left,
+        AxisDirection.left => viewportRect.right - sliverRect.right,
+      };
+      coveredExtent = math.max(
+        coveredExtent,
+        sliverStart - (node.geometry?.paintOrigin ?? 0) + constraints.overlap,
+      );
+    }
+    if (constraints == null || coveredExtent <= 0) return viewportRect;
+    coveredExtent = math.min(
+      coveredExtent,
+      viewport.axis == Axis.vertical ? viewportRect.height : viewportRect.width,
+    );
+    return switch (applyGrowthDirectionToAxisDirection(
+      constraints.axisDirection,
+      constraints.growthDirection,
+    )) {
+      AxisDirection.down => EdgeInsets.only(top: coveredExtent),
+      AxisDirection.up => EdgeInsets.only(bottom: coveredExtent),
+      AxisDirection.right => EdgeInsets.only(left: coveredExtent),
+      AxisDirection.left => EdgeInsets.only(right: coveredExtent),
+    }.deflateRect(viewportRect);
+  }
+
+  void _updateSelectionExtentsVisibility(Rect visibleRegion) {
     final startPosition =
         TextPosition(offset: selection.start, affinity: selection.affinity);
     final startOffset = _getOffsetForCaret(startPosition);
@@ -732,14 +818,14 @@ class RenderEditor extends RenderEditableContainerBox
     const visibleRegionSlop = 0.5;
     _selectionStartInViewport.value = visibleRegion
         .inflate(visibleRegionSlop)
-        .contains(startOffset + effectiveOffset);
+        .contains(startOffset);
 
     final endPosition =
         TextPosition(offset: selection.end, affinity: selection.affinity);
     final endOffset = _getOffsetForCaret(endPosition);
     _selectionEndInViewport.value = visibleRegion
         .inflate(visibleRegionSlop)
-        .contains(endOffset + effectiveOffset);
+        .contains(endOffset);
   }
 
   // returns offset relative to this at which the caret will be painted
@@ -767,8 +853,6 @@ class RenderEditor extends RenderEditableContainerBox
     _hasFocus = h;
     markNeedsSemanticsUpdate();
   }
-
-  Offset get _paintOffset => Offset(0, -(offset?.pixels ?? 0.0));
 
   ViewportOffset? get offset => _offset;
   ViewportOffset? _offset;
@@ -1160,8 +1244,9 @@ class RenderEditor extends RenderEditableContainerBox
       _paintFloatingCursor(context, offset);
     }
     defaultPaint(context, offset);
-    _updateSelectionExtentsVisibility(offset + _paintOffset);
-    _paintHandleLayers(context, getEndpointsForSelection(selection));
+    final visibleRect = _getVisibleRect();
+    _updateSelectionExtentsVisibility(visibleRect);
+    _paintHandleLayers(context, getEndpointsForSelection(selection), visibleRect);
 
     if (_hasFocus &&
         _cursorController.show.value &&
@@ -1176,28 +1261,35 @@ class RenderEditor extends RenderEditableContainerBox
   }
 
   void _paintHandleLayers(
-      PaintingContext context, List<TextSelectionPoint> endpoints) {
+    PaintingContext context,
+    List<TextSelectionPoint> endpoints,
+    Rect visibleRect,
+  ) {
     var startPoint = endpoints[0].point;
     startPoint = Offset(
-      startPoint.dx.clamp(0.0, size.width),
-      startPoint.dy.clamp(0.0, size.height),
+      startPoint.dx.clamp(visibleRect.left, visibleRect.right),
+      startPoint.dy.clamp(visibleRect.top, visibleRect.bottom),
     );
-    context.pushLayer(
-      LeaderLayer(link: _startHandleLayerLink, offset: startPoint),
-      super.paint,
-      Offset.zero,
-    );
-    if (endpoints.length == 2) {
-      var endPoint = endpoints[1].point;
-      endPoint = Offset(
-        endPoint.dx.clamp(0.0, size.width),
-        endPoint.dy.clamp(0.0, size.height),
-      );
+    if (_selectionStartInViewport.value) {
       context.pushLayer(
-        LeaderLayer(link: _endHandleLayerLink, offset: endPoint),
+        LeaderLayer(link: _startHandleLayerLink, offset: startPoint),
         super.paint,
         Offset.zero,
       );
+    }
+    if (endpoints.length == 2) {
+      var endPoint = endpoints[1].point;
+      endPoint = Offset(
+        endPoint.dx.clamp(visibleRect.left, visibleRect.right),
+        endPoint.dy.clamp(visibleRect.top, visibleRect.bottom),
+      );
+      if (_selectionEndInViewport.value) {
+        context.pushLayer(
+          LeaderLayer(link: _endHandleLayerLink, offset: endPoint),
+          super.paint,
+          Offset.zero,
+        );
+      }
     }
   }
 

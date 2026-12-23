@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderFollowerLayer;
 import 'package:flutter_quill/flutter_quill.dart';
 import 'package:flutter_quill_test/flutter_quill_test.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -627,6 +628,85 @@ void main() {
       }
     },
   );
+
+  group('Selection handles hide when their line is under a pinned app bar', () {
+    for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
+      testWidgets(
+        '${platform.name}: a covered start handle is not painted or hit-testable',
+        (tester) async {
+          debugDefaultTargetPlatformOverride = platform;
+          try {
+            final outerScrollController = ScrollController();
+            addTearDown(outerScrollController.dispose);
+            final controller = await _pumpEditor(
+              tester,
+              [
+                for (var line = 0; line < 60; line++)
+                  {'insert': 'Line $line alpha bravo charlie delta\n'},
+              ],
+              withAppBar: true,
+              outerScrollController: outerScrollController,
+            );
+            await _selectMiddleWord(tester, controller, 0);
+            expect(_isSelectionHandleLinked(tester, isStart: true), isTrue);
+
+            final appBarBottom = tester.getRect(find.byType(AppBar)).bottom;
+            outerScrollController.jumpTo(
+              _getCaretCenter(tester, controller.selection.start).dy -
+                  (appBarBottom - 5),
+            );
+            await tester.pumpAndSettle();
+
+            expect(
+              _getCaretCenter(tester, controller.selection.start).dy,
+              lessThan(appBarBottom),
+            );
+            expect(
+              _getRenderEditor(tester).selectionStartInViewport.value,
+              isFalse,
+            );
+            expect(_isSelectionHandleLinked(tester, isStart: true), isFalse);
+          } finally {
+            debugDefaultTargetPlatformOverride = null;
+          }
+        },
+      );
+    }
+  });
+
+  group('Selection handles stay below fixed tab bars', () {
+    testWidgets('the start handle does not paint over the tabs', (tester) async {
+      final outerScrollController = ScrollController();
+      addTearDown(outerScrollController.dispose);
+      const headerKey = ValueKey('fixed-tab-bar');
+      final controller = await _pumpEditor(
+        tester,
+        [
+          {'insert': 'alpha bravo charlie delta\n'},
+          {'insert': 'echo foxtrot golf hotel\n'},
+        ],
+        outerScrollController: outerScrollController,
+        fixedHeader: const SizedBox(key: headerKey, height: 64),
+        padding: EdgeInsets.zero,
+      );
+      await _selectMiddleWord(tester, controller, 0);
+
+      final startHandle = find.byWidgetPredicate(
+        (widget) =>
+            widget.runtimeType.toString() == '_TextSelectionHandleOverlay',
+      ).first;
+      final handlePaint = find.descendant(
+        of: startHandle,
+        matching: find.byType(CustomPaint),
+      ).first;
+      expect(
+        tester
+            .getRect(handlePaint)
+            .overlaps(tester.getRect(find.byKey(headerKey))),
+        isFalse,
+      );
+    });
+  });
 
   group('Gestures in the touch area of a selection handle', () {
     // Long enough for the editor to scroll.
@@ -1298,7 +1378,9 @@ Future<QuillController> _pumpEditor(
   Iterable<EmbedBuilder>? embedBuilders,
   QuillMagnifierBuilder? quillMagnifierBuilder,
   bool withAppBar = false,
+  Widget? fixedHeader,
   double? editorHeight,
+  EdgeInsets padding = const EdgeInsets.all(16),
   ScrollController? outerScrollController,
   TransitionBuilder? appBuilder,
   void Function(PointerDownEvent event, FocusNode focusNode)? onTapOutside,
@@ -1317,7 +1399,7 @@ Future<QuillController> _pumpEditor(
     focusNode: focusNode,
     scrollController: scrollController,
     config: QuillEditorConfig(
-      padding: const EdgeInsets.all(16),
+      padding: padding,
       scrollable: outerScrollController == null,
       contextMenuBuilder: (context, editableTextState) =>
           const SizedBox.shrink(),
@@ -1343,6 +1425,9 @@ Future<QuillController> _pumpEditor(
             ),
           ],
         );
+  final pageBody = fixedHeader == null
+      ? body
+      : Column(children: [fixedHeader, Expanded(child: body)]);
   // Remove any earlier editor first, so that each call of this function
   // creates a new editor.
   await tester.pumpWidget(const SizedBox());
@@ -1351,11 +1436,11 @@ Future<QuillController> _pumpEditor(
         ? QuillTestApp.home(
             Scaffold(
               appBar: AppBar(title: const Text('Notes')),
-              body: body,
+              body: pageBody,
             ),
             builder: appBuilder,
           )
-        : QuillTestApp.withScaffold(body, builder: appBuilder),
+        : QuillTestApp.withScaffold(pageBody, builder: appBuilder),
   );
   focusNode.requestFocus();
   await tester.pumpAndSettle();
@@ -1453,6 +1538,21 @@ Rect _getSelectionHandleTouchArea(
         )
         .first,
   );
+}
+
+bool _isSelectionHandleLinked(
+  WidgetTester tester, {
+  required bool isStart,
+}) {
+  final handles = find.byWidgetPredicate(
+    (widget) => widget.runtimeType.toString() == '_TextSelectionHandleOverlay',
+  );
+  expect(handles, findsNWidgets(2));
+  final follower = find.descendant(
+    of: handles.at(isStart ? 0 : 1),
+    matching: find.byType(CompositedTransformFollower),
+  );
+  return tester.renderObject<RenderFollowerLayer>(follower).link.leader != null;
 }
 
 /// Returns the middle of the line at the start or end of the selection, in
